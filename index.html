@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>COMS Inspection System</title>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+
+    <header>
+        <div class="header-left">
+            <div class="logo-mark">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#0d0d0f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+                </svg>
+            </div>
+            <div>
+                <div class="brand">
+                    COMS <span>/</span>
+                    <a href="index.html" class="nav-item active">Work Station</a>
+                    
+                </div>
+            </div>
+        </div>
+        <div class="status-pill">
+            <div class="status-dot"></div>
+            LIVE
+        </div>
+    </header>
+
+    <div class="layout">
+
+        <!-- FORM PANEL -->
+        <div class="panel">
+            <div class="panel-header">
+                <span class="panel-title">Register Workstation</span>
+            </div>
+            <div class="panel-body">
+
+                <div id="formArea">
+                    <div class="input-row">
+                        <div class="field">
+                            <label>Room <span class="required">*</span></label>
+                            <input type="text" id="room" placeholder="A" maxlength="1" autocomplete="off">
+                        </div>
+                        <div class="field">
+                            <label>Station <span class="required">*</span></label>
+                            <input type="number" id="workstation" placeholder="01" min="1" max="99" autocomplete="off">
+                        </div>
+                    </div>
+
+                    <div class="field" style="margin-top:12px;">
+                        <label>IP Address <span class="required">*</span></label>
+                        <input type="text" id="workstationIP" placeholder="e.g. 192.168.x.x" autocomplete="off">
+                    </div>
+
+                    <div class="divider"></div>
+
+                    <div class="items-label">Items <span class="required">*</span></div>
+                    <div class="items-stack" id="itemsList"></div>
+                    <button type="button" class="btn-add-row" onclick="addItemInput()">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        Add Item
+                    </button>
+
+                    <button class="btn-submit" onclick="handleFormSubmit()">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                        Save Workstation
+                    </button>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- DATA PANEL -->
+        <div class="panel data-panel">
+            <div class="panel-header">
+                <span class="panel-title">All Workstations</span>
+                <span class="panel-badge" id="countBadge">—</span>
+            </div>
+
+            <div class="search-bar">
+                <div class="search-wrap">
+                    <select id="roomFilter" onchange="filterData()">
+                        <option value="">All rooms</option>
+                        <!-- Room options populated dynamically -->
+                    </select>
+                </div>
+            </div>
+
+            <div class="data-scroll">
+                <div class="ws-list" id="dataList">
+                    <div class="loading-state">
+                        <div class="spinner"></div>
+                        Loading…
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<!-- EDIT OVERLAY -->
+<div class="overlay" id="editOverlay">
+    <div class="modal">
+        <div class="modal-head">
+            <span class="modal-title">Edit Workstation</span>
+            <button class="btn-close" onclick="closeEditModal()">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="input-row" style="margin-bottom:16px">
+                <div class="field" style="margin:0">
+                    <label>Room</label>
+                    <input type="text" id="editRoom" readonly>
+                </div>
+                <div class="field" style="margin:0">
+                    <label>Station</label>
+                    <input type="number" id="editWorkstation" readonly>
+                </div>
+            </div>
+            <div class="field" style="margin:0 0 16px;">
+                <label>IP Address <span class="required">*</span></label>
+                <input type="text" id="editIP" placeholder="e.g. 192.168.x.x" autocomplete="off">
+            </div>
+            <div class="items-label">Items</div>
+            <div class="items-stack" id="editItemsList"></div>
+            <button type="button" class="btn-add-row" onclick="addEditItemInput()">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                Add Item
+            </button>
+        </div>
+        <div class="modal-foot">
+            <button class="btn-ghost" onclick="closeEditModal()">Cancel</button>
+            <button class="btn-save" onclick="handleEditSubmit()">Save Changes</button>
+        </div>
+    </div>
+</div>
+
+<!-- DELETE OVERLAY -->
+<div class="overlay" id="deleteOverlay">
+    <div class="modal">
+        <div class="modal-head">
+            <span class="modal-title">Confirm Delete</span>
+            <button class="btn-close" onclick="closeDeleteModal()">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="delete-warning">This action cannot be undone.</div>
+            <p class="delete-target">Workstation: <strong id="deleteItemName" style="color:var(--text)"></strong></p>
+        </div>
+        <div class="modal-foot">
+            <button class="btn-ghost" onclick="closeDeleteModal()">Cancel</button>
+            <button class="btn-danger" onclick="confirmDelete()">Delete</button>
+        </div>
+    </div>
+</div>
+
+<!-- INSPECTION OVERLAY -->
+<div class="overlay" id="inspectionOverlay">
+    <div class="modal">
+        <div class="modal-head">
+            <span class="modal-title">Inspection - <span id="inspectWSTitle"></span></span>
+            <div style="display:flex; gap:10px; align-items:center;">
+                <button class="btn-quick" type="button" onclick="handleQuickInspection()">Quick Inspection</button>
+            <button class="btn-close" onclick="closeInspectionModal()">×</button>
+            </div>
+        </div>
+        <div class="modal-body">
+            <div class="input-row">
+                <div class="field">
+                    <label>Date</label>
+                    <input type="date" id="inspectDateInput">
+                </div>
+                <div class="field">
+                    <label>Inspector</label>
+                    <select id="inspectInspectorInput">
+                        <option value="" disabled selected>Select inspector</option>
+                        <option value="Marlon">Marlon</option>
+                        <option value="Leo">Leo</option>
+                        <option value="Danilo">Danilo</option>
+                    </select>
+                </div>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <label>IP Address</label>
+                <input type="text" id="inspectIPInput" placeholder="e.g. 192.168.x.x">
+            </div>
+            <div style="margin-top:16px;" class="inspection-items" id="inspectionItemsList"></div>
+            <div class="field" style="margin-top:16px;">
+                <label>General Remarks</label>
+                <textarea id="inspectRemarksInput" rows="3" placeholder="Overall remarks for this workstation"></textarea>
+            </div>
+        </div>
+        <div class="modal-foot">
+            <button class="btn-ghost" onclick="closeInspectionModal()">Cancel</button>
+            <button class="btn-save" onclick="handleInspectionSubmit()">Save Inspection</button>
+        </div>
+    </div>
+</div>
+
+<!-- TOAST -->
+<div id="toast"></div>
+
+<script src="script.js"></script>
+</body>
+</html>

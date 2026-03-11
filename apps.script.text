@@ -1,0 +1,410 @@
+  // Main sheet: row 1 = headers so getAllData returns Room, Workstation, IP, Item1..Item10
+  const MAIN_HEADERS = ["Room", "Workstation", "IP", "Item1", "Item2", "Item3", "Item4", "Item5", "Item6", "Item7", "Item8", "Item9", "Item10"];
+
+  function ensureMainSheetHeaders(sheet) {
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS]);
+      return;
+    }
+    const firstCell = sheet.getRange(1, 1).getValue();
+    if (String(firstCell).trim() !== "Room") {
+      sheet.insertRowBefore(1);
+      sheet.getRange(1, 1, 1, MAIN_HEADERS.length).setValues([MAIN_HEADERS]);
+      return;
+    }
+
+    // Migrate existing header row to include missing columns (e.g. IP)
+    const lastCol = Math.max(sheet.getLastColumn(), 2);
+    let headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || "").trim());
+
+    // If "IP" is missing, insert a column after Workstation so existing Item1.. shift right safely.
+    if (headers.indexOf("IP") === -1) {
+      sheet.insertColumnAfter(2);
+      sheet.getRange(1, 3).setValue("IP");
+      headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 3)).getValues()[0].map(h => String(h || "").trim());
+    }
+
+    // Ensure Item headers exist up to Item10 (append as needed)
+    const neededLastCol = MAIN_HEADERS.length;
+    if (sheet.getLastColumn() < neededLastCol) {
+      sheet.insertColumnsAfter(sheet.getLastColumn(), neededLastCol - sheet.getLastColumn());
+    }
+    sheet.getRange(1, 1, 1, neededLastCol).setValues([MAIN_HEADERS]);
+  }
+
+  function doPost(e) {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const mainSheet = ss.getSheets()[0];  // Workstation sheet
+    const inspectionSheet = ss.getSheetByName("Inspection");
+    const data = JSON.parse(e.postData.contents);
+    const action = data.action;
+
+    try {
+      if (action === "add") {
+        addRow(mainSheet, data);
+      } else if (action === "update") {
+        updateRow(mainSheet, data);
+      } else if (action === "delete") {
+        deleteRow(mainSheet, data);
+      } else if (action === "get") {
+        return ContentService.createTextOutput(JSON.stringify(getAllData(mainSheet)));
+      } else if (action === "inspect") {
+        const res = saveInspection(inspectionSheet || createInspectionSheet(ss), data);
+        return ContentService.createTextOutput(JSON.stringify(res || { success: true }));
+      } else if (action === "getInspections") {
+        const list = inspectionSheet ? getInspections(inspectionSheet) : [];
+        return ContentService.createTextOutput(JSON.stringify(list));
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({success: true}));
+    } catch (err) {
+      return ContentService.createTextOutput(JSON.stringify({ success: false, error: String(err && err.message ? err.message : err) }));
+    }
+  }
+
+  function addRow(sheet, data) {
+    ensureMainSheetHeaders(sheet);
+    const room = String(data.room).toUpperCase().trim();
+    const workstation = String(data.workstation).padStart(2, '0').trim();
+    const ip = String(data.ip || "").trim();
+    const items = data.items || [];
+
+    const rows = sheet.getDataRange().getValues();
+
+    // Enforce unique IP across all workstations
+    if (ip) {
+      for (let i = 1; i < rows.length; i++) {
+        const existingIp = String(rows[i][2] || "").trim(); // Column C (IP)
+        if (existingIp && existingIp === ip) {
+          const existingRoom = String(rows[i][0] || "").toUpperCase().trim();
+          const existingWs = String(rows[i][1] || "").padStart(2, '0').trim();
+          throw new Error(`IP already used by ${existingRoom}${existingWs}`);
+        }
+      }
+    }
+
+    let insertIndex = sheet.getLastRow() + 1;
+    if (rows.length > 1) {
+      for (let i = 1; i < rows.length; i++) {
+        const currentRoom = String(rows[i][0]).toUpperCase().trim();
+        const currentWs = String(rows[i][1]).padStart(2, '0').trim();
+        if (currentRoom === room && currentWs > workstation) {
+          insertIndex = i + 1;
+          break;
+        }
+        if (currentRoom > room) {
+          insertIndex = i + 1;
+          break;
+        }
+      }
+    } else {
+      insertIndex = 2;
+    }
+
+    sheet.insertRows(insertIndex, 1);
+    sheet.getRange(insertIndex, 1).setValue(room);
+    sheet.getRange(insertIndex, 2).setValue(workstation);
+    sheet.getRange(insertIndex, 3).setValue(ip);
+    const numItemCols = MAIN_HEADERS.length - 3;
+    for (let col = 0; col < items.length && col < numItemCols; col++) {
+      sheet.getRange(insertIndex, col + 4).setValue(items[col]);
+    }
+  }
+
+  function updateRow(sheet, data) {
+    ensureMainSheetHeaders(sheet);
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0];
+    const targetRoom = String(data.room).toUpperCase().trim();
+    const targetWs = String(data.workstation).padStart(2, '0').trim();
+    const ip = String(data.ip || "").trim();
+    const items = data.items || [];
+
+    const roomCol = Math.max(0, headers.indexOf("Room"));
+    const wsCol = Math.max(1, headers.indexOf("Workstation") >= 0 ? headers.indexOf("Workstation") : 1);
+    const ipCol = headers.indexOf("IP");
+    const item1Idx = headers.indexOf("Item1");
+    const firstItemCol = (item1Idx >= 0 ? item1Idx + 1 : 4); // 1-based, fallback assumes Room/Workstation/IP
+    const lastItemCol = headers.length; // 1-based end for clear/write range
+
+    let targetRowIndex = -1;
+    const roomRows = [];
+
+    for (let i = 1; i < rows.length; i++) {
+      const roomVal = String(rows[i][roomCol] || "").toUpperCase().trim();
+      const wsVal = String(rows[i][wsCol] || "").padStart(2, '0').trim();
+      if (roomVal !== targetRoom) continue;
+      roomRows.push({ i: i, wsVal: wsVal });
+      if (wsVal === targetWs) {
+        targetRowIndex = i;
+        break;
+      }
+    }
+
+    // Fallback: if Workstation column empty for all rows, only safe when room has 1 row
+    if (targetRowIndex < 0 && roomRows.length === 1) {
+      targetRowIndex = roomRows[0].i;
+    }
+
+    if (targetRowIndex >= 0) {
+      const rowNum = targetRowIndex + 1;
+
+      // Enforce unique IP across all workstations (ignore current row)
+      if (ip && ipCol >= 0) {
+        for (let i = 1; i < rows.length; i++) {
+          const existingRowNum = i + 1;
+          if (existingRowNum === rowNum) continue;
+          const existingIp = String(rows[i][ipCol] || "").trim();
+          if (existingIp && existingIp === ip) {
+            const existingRoom = String(rows[i][roomCol] || "").toUpperCase().trim();
+            const existingWs = String(rows[i][wsCol] || "").padStart(2, '0').trim();
+            throw new Error(`IP already used by ${existingRoom}${existingWs}`);
+          }
+        }
+      }
+
+      sheet.getRange(rowNum, wsCol + 1).setValue(targetWs);
+      if (ipCol >= 0) {
+        sheet.getRange(rowNum, ipCol + 1).setValue(ip);
+      }
+
+      const numItemColsToClear = lastItemCol - firstItemCol + 1;
+      sheet.getRange(rowNum, firstItemCol, 1, numItemColsToClear).clearContent();
+
+      for (let col = 0; col < items.length && col < (lastItemCol - firstItemCol + 1); col++) {
+        sheet.getRange(rowNum, col + firstItemCol).setValue(items[col]);
+      }
+    }
+  }
+
+  function deleteRow(sheet, data) {
+    ensureMainSheetHeaders(sheet);
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0];
+    const roomCol = headers.indexOf("Room");
+    const wsCol = headers.indexOf("Workstation");
+    if (roomCol < 0 || wsCol < 0) return;
+    const targetRoom = String(data.room).toUpperCase().trim();
+    const targetWs = String(data.workstation).padStart(2, '0').trim();
+    for (let i = 1; i < rows.length; i++) {
+      const roomVal = String(rows[i][roomCol] || "").toUpperCase().trim();
+      const wsVal = String(rows[i][wsCol] || "").padStart(2, '0').trim();
+      if (roomVal === targetRoom && wsVal === targetWs) {
+        sheet.deleteRows(i + 1, 1);
+        break;
+      }
+    }
+  }
+
+  function getAllData(sheet) {
+    ensureMainSheetHeaders(sheet);
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0];
+    const data = [];
+    for (let i = 1; i < rows.length; i++) {
+      const row = {};
+      for (let j = 0; j < headers.length; j++) {
+        row[headers[j]] = rows[i][j];
+      }
+      data.push(row);
+    }
+    return data;
+  }
+
+  // ── INSPECTION (column-per-item layout) ──
+  // Sheet structure: Room | Workstation | Date | Inspector | Ip | GeneralRemarks (col F) | [item cols...]
+
+  const REMARKS_COL = 6; // Column F = GeneralRemarks (fixed)
+
+  function createInspectionSheet(ss) {
+    const sheet = ss.insertSheet("Inspection");
+    sheet.getRange(1, 1, 1, 6).setValues([["Room", "Workstation", "Date", "Inspector", "Ip", "GeneralRemarks"]]);
+    return sheet;
+  }
+
+  function saveInspection(sheet, data) {
+    const room = String(data.room).toUpperCase().trim();
+    const workstation = String(data.workstation).padStart(2, "0").trim();
+    const date = data.date || "";
+    const inspector = data.inspector || "";
+    const ip = String(data.ip || "").trim();
+    const remarks = data.remarks || "";
+    const items = data.items || [];
+
+    let headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), REMARKS_COL)).getValues()[0];
+    // Ensure column 6 is GeneralRemarks (no inserting before it)
+    if (headers.length < REMARKS_COL || String(headers[REMARKS_COL - 1]).trim() !== "GeneralRemarks") {
+      sheet.getRange(1, REMARKS_COL).setValue("GeneralRemarks");
+      headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), REMARKS_COL)).getValues()[0];
+    }
+
+    const headerMap = {};
+    headers.forEach(function(h, i) { headerMap[String(h).trim()] = i + 1; });
+
+    // Add new item columns after GeneralRemarks (append at end), not before it
+    items.forEach(function(it) {
+      const name = String(it.name).trim();
+      if (name && !headerMap[name]) {
+        const nextCol = sheet.getLastColumn() + 1;
+        sheet.getRange(1, nextCol).setValue(name);
+        headerMap[name] = nextCol;
+      }
+    });
+
+    // Find or create row for this room+workstation
+    const rows = sheet.getDataRange().getValues();
+    let targetRow = -1;
+    for (let i = 1; i < rows.length; i++) {
+      const r = String(rows[i][0]).toUpperCase().trim();
+      const ws = String(rows[i][1]).padStart(2, "0").trim();
+      if (r === room && ws === workstation) {
+        targetRow = i + 1;
+        break;
+      }
+    }
+    if (targetRow === -1) {
+      targetRow = sheet.getLastRow() + 1;
+    }
+
+    // Enforce unique IP across all inspections (ignore current row if updating)
+    if (ip) {
+      for (let i = 1; i < rows.length; i++) {
+        const rowNum = i + 1;
+        if (rowNum === targetRow) continue;
+        const existingIp = String(rows[i][4] || "").trim(); // column E (Ip)
+        if (existingIp && existingIp === ip) {
+          const existingRoom = String(rows[i][0] || "").toUpperCase().trim();
+          const existingWs = String(rows[i][1] || "").padStart(2, "0").trim();
+          return { success: false, error: `IP already used by ${existingRoom}${existingWs}` };
+        }
+      }
+    }
+
+    headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+
+    sheet.getRange(targetRow, 1).setValue(room);
+    sheet.getRange(targetRow, 2).setValue(workstation);
+    sheet.getRange(targetRow, 3).setValue(date);
+    sheet.getRange(targetRow, 4).setValue(inspector);
+    sheet.getRange(targetRow, 5).setValue(ip);
+    sheet.getRange(targetRow, REMARKS_COL).setValue(remarks);
+
+    // Write each item status into its column (columns 7+)
+    items.forEach(function(it) {
+      const name = String(it.name).trim();
+      const status = String(it.status || "").trim();
+      const col = headerMap[name];
+      if (col) {
+        sheet.getRange(targetRow, col).setValue(status);
+      }
+    });
+
+    // Keep Inspection sheet sorted: Room (A→Z), then Workstation (01→99)
+    const lastRowAfterWrite = sheet.getLastRow();
+    const lastColAfterWrite = sheet.getLastColumn();
+    if (lastRowAfterWrite >= 3) {
+      sheet
+        .getRange(2, 1, lastRowAfterWrite - 1, lastColAfterWrite)
+        .sort([{ column: 1, ascending: true }, { column: 2, ascending: true }]);
+    }
+
+    return { success: true };
+  }
+
+  function getInspections(sheet) {
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0];
+    const lastCol = headers.length;
+    const remarksIdx = REMARKS_COL - 1; // 0-based: column F = index 5
+    const data = [];
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      const items = [];
+      for (let j = REMARKS_COL; j < lastCol; j++) {
+        const name = String(headers[j]).trim();
+        if (name) {
+          items.push({
+            name: name,
+            status: String(row[j] || "").trim().toLowerCase()
+          });
+        }
+      }
+      data.push({
+        room: String(row[0] || "").trim(),
+        workstation: String(row[1] || "").padStart(2, "0").trim(),
+        date: row[2] || "",
+        inspector: row[3] || "",
+        ip: row[4] || "",
+        remarks: row[remarksIdx] || "",
+        items: items
+      });
+    }
+    return data;
+  }
+
+  // ── SCHEDULED CLEANUP ──
+  // Clears Inspection sheet values (keeps header row) at 10:00 and 18:00 Asia/Manila.
+  //
+  // IMPORTANT: Apps Script time-driven triggers use the project's timezone.
+  // Set it to "Asia/Manila" in Apps Script: Project Settings → Time zone.
+
+  function clearInspectionInputs() {
+    const ss = getTargetSpreadsheet_();
+    if (!ss) return;
+    const sheet = ss.getSheetByName("Inspection");
+    if (!sheet) return;
+
+    const lastRow = sheet.getLastRow();
+    const lastCol = Math.max(sheet.getLastColumn(), 6);
+    if (lastRow < 2) return; // nothing to clear
+
+    // Clear everything below the header row across all columns
+    sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+  }
+
+  function getTargetSpreadsheet_() {
+    const props = PropertiesService.getScriptProperties();
+    const id = props.getProperty("SPREADSHEET_ID");
+    if (id) return SpreadsheetApp.openById(id);
+    // Works only for container-bound scripts; standalone web apps / triggers often have no active spreadsheet.
+    try { return SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { return null; }
+  }
+
+  // Run once manually to lock the spreadsheet this script should operate on.
+  function setCleanupSpreadsheetToActive() {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw new Error("No active spreadsheet. If this is a standalone script, use setCleanupSpreadsheetId('YOUR_SHEET_ID') instead.");
+    PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", ss.getId());
+  }
+
+  // For standalone scripts: run once and paste your spreadsheet ID.
+  function setCleanupSpreadsheetId(spreadsheetId) {
+    const id = String(spreadsheetId || "").trim();
+    if (!id) throw new Error("Spreadsheet ID is required.");
+    PropertiesService.getScriptProperties().setProperty("SPREADSHEET_ID", id);
+  }
+
+  function cleanupSchedulerTick_() {
+    // Use script timezone explicitly (Project Settings -> Asia/Manila)
+    const tz = Session.getScriptTimeZone();
+    const now = new Date();
+    const hhmm = Utilities.formatDate(now, tz, "HH:mm");
+    const shouldClear = (hhmm === "10:00") || (hhmm === "16:00");
+    if (shouldClear) clearInspectionInputs();
+  }
+
+  function installInspectionCleanupTriggers() {
+    // Remove existing triggers for these handlers to avoid duplicates
+    const triggers = ScriptApp.getProjectTriggers();
+    triggers.forEach(t => {
+      const fn = t.getHandlerFunction && t.getHandlerFunction();
+      if (fn === "clearInspectionInputs" || fn === "cleanupSchedulerTick_" || fn === "installInspectionCleanupTriggers") {
+        ScriptApp.deleteTrigger(t);
+      }
+    });
+
+    // Run every minute; tick function clears exactly at 10:00 and 16:00.
+    // (Time-based "atHour/nearMinute" triggers are not guaranteed to fire exactly on the minute.)
+    ScriptApp.newTrigger("cleanupSchedulerTick_").timeBased().everyMinutes(1).create();
+  }
